@@ -209,6 +209,7 @@ def train(
         hidden_size=config.hidden_size,
         output_size=config.output_size,
         tau=config.tau,
+        alpha=config.alpha,
         threshold=config.threshold,
         dropout_p=config.dropout,
         device=str(device),

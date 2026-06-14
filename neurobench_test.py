@@ -40,18 +40,18 @@ class SNN3NeuroBenchWrapper(nn.Module):
     def __init__(self, snn3_model):
         super().__init__()
         self.snn3 = snn3_model
-        # Membrane potentials maintained between timesteps
-        self.mem1 = None
-        self.mem2 = None
-        self.mem3 = None
-        self.mem_out = None
+        # RSynaptic states (spk, syn, mem) maintained between timesteps
+        self.state1 = None
+        self.state2 = None
+        self.state3 = None
+        self.state_out = None
 
     def reset(self):
-        """Reset membrane potentials to initial state."""
-        self.mem1 = self.snn3.lif1.init_leaky()
-        self.mem2 = self.snn3.lif2.init_leaky()
-        self.mem3 = self.snn3.lif3.init_leaky()
-        self.mem_out = self.snn3.lif_out.init_leaky()
+        """Reset neuron states (spk, syn, mem) to initial state."""
+        self.state1 = self.snn3.lif1.init_rsynaptic()
+        self.state2 = self.snn3.lif2.init_rsynaptic()
+        self.state3 = self.snn3.lif3.init_rsynaptic()
+        self.state_out = self.snn3.lif_out.init_rsynaptic()
 
     def single_forward(self, x):
         """Process single timestep.
@@ -64,23 +64,33 @@ class SNN3NeuroBenchWrapper(nn.Module):
         """
         x = x.squeeze()  # (features,)
 
+        spk1, syn1, mem1 = self.state1
+        spk2, syn2, mem2 = self.state2
+        spk3, syn3, mem3 = self.state3
+        spk_out, syn_out, mem_out = self.state_out
+
         # Layer 1
         cur1 = self.snn3.fc1(x)
-        spk1, self.mem1 = self.snn3.lif1(cur1, self.mem1)
+        spk1, syn1, mem1 = self.snn3.lif1(cur1, spk1, syn1, mem1)
 
         # Layer 2
         cur2 = self.snn3.fc2(spk1)
-        spk2, self.mem2 = self.snn3.lif2(cur2, self.mem2)
+        spk2, syn2, mem2 = self.snn3.lif2(cur2, spk2, syn2, mem2)
 
         # Layer 3
         cur3 = self.snn3.fc3(spk2)
-        spk3, self.mem3 = self.snn3.lif3(cur3, self.mem3)
+        spk3, syn3, mem3 = self.snn3.lif3(cur3, spk3, syn3, mem3)
 
         # Output layer
         cur_out = self.snn3.fc_out(spk3)
-        _, self.mem_out = self.snn3.lif_out(cur_out, self.mem_out)
+        spk_out, syn_out, mem_out = self.snn3.lif_out(cur_out, spk_out, syn_out, mem_out)
 
-        return self.mem_out.clone()  # (2,)
+        self.state1 = (spk1, syn1, mem1)
+        self.state2 = (spk2, syn2, mem2)
+        self.state3 = (spk3, syn3, mem3)
+        self.state_out = (spk_out, syn_out, mem_out)
+
+        return mem_out.clone()  # (2,)
 
     def forward(self, x):
         """Forward pass over entire time series.
@@ -146,6 +156,7 @@ def run_neurobench_benchmark(
         hidden_size=50,
         output_size=2,
         tau=0.96,
+        alpha=0.9,
         threshold=1.0,
         dropout_p=0.2,
         device=str(device),

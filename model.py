@@ -1,7 +1,7 @@
 """
 Spiking Neural Network Model
 
-3-layer SNN with Leaky Integrate-and-Fire (LIF) neurons for velocity prediction.
+3-layer SNN with Recurrent Synaptic (RSynaptic) neurons for velocity prediction.
 """
 
 import numpy as np
@@ -17,12 +17,17 @@ class SNN3(nn.Module):
 
     Architecture:
         Input (96 channels for indy, 192 for loco)
-        -> fc1 (Linear) -> dropout -> lif1 (LIF, reset='zero') -> 50 neurons
-        -> fc2 (Linear) -> dropout -> lif2 (LIF, reset='zero') -> 50 neurons
-        -> fc3 (Linear) -> dropout -> lif3 (LIF, reset='zero') -> 50 neurons
-        -> fc_out (Linear) -> lif_out (LIF, reset='none') -> 2 neurons
+        -> fc1 (Linear) -> dropout -> rsyn1 (RSynaptic, reset='zero') -> 50 neurons
+        -> fc2 (Linear) -> dropout -> rsyn2 (RSynaptic, reset='zero') -> 50 neurons
+        -> fc3 (Linear) -> dropout -> rsyn3 (RSynaptic, reset='zero') -> 50 neurons
+        -> fc_out (Linear) -> rsyn_out (RSynaptic, reset='none') -> 2 neurons
 
-    The output is the membrane potential of the final LIF layer, not spikes.
+    RSynaptic is a second-order recurrent leaky integrate-and-fire neuron. Each
+    neuron tracks a synaptic current (syn) and a membrane potential (mem), and
+    its output spikes are fed back through a learned all-to-all recurrent
+    connection. State is threaded across timesteps as a (spk, syn, mem) triple.
+
+    The output is the membrane potential of the final RSynaptic layer, not spikes.
     This allows smooth regression output for velocity prediction.
     """
 
@@ -32,6 +37,7 @@ class SNN3(nn.Module):
         hidden_size: int = 50,
         output_size: int = 2,
         tau: float = 0.96,
+        alpha: float = 0.9,
         threshold: float = 1.0,
         dropout_p: float = 0.2,
         device: str = "cpu",
@@ -41,7 +47,8 @@ class SNN3(nn.Module):
             input_size: Number of input channels (96 for indy, 192 for loco)
             hidden_size: Neurons per hidden layer (default 50)
             output_size: Output dimensions (default 2 for x,y velocity)
-            tau: Membrane decay factor (beta) (default 0.96)
+            tau: Membrane potential decay factor (beta) (default 0.96)
+            alpha: Synaptic current decay factor (alpha) (default 0.9)
             threshold: Spike threshold voltage (default 1.0)
             dropout_p: Dropout probability (default 0.2)
             device: Torch device
@@ -62,45 +69,56 @@ class SNN3(nn.Module):
         self.fc3 = nn.Linear(hidden_size, hidden_size, bias=False, device=device)
         self.fc_out = nn.Linear(hidden_size, output_size, bias=False, device=device)
 
-        # LIF neurons for hidden layers (reset to zero on spike)
-        lif_params = {
+        # RSynaptic neurons for hidden layers (reset to zero on spike).
+        # all_to_all=True with linear_features=<size> creates a learned
+        # recurrent connection feeding output spikes back into the layer.
+        rsyn_params = {
+            "alpha": alpha,
             "beta": tau,
             "spike_grad": spike_grad,
             "threshold": threshold,
+            "all_to_all": True,
+            "learn_alpha": False,
             "learn_beta": False,
             "learn_threshold": False,
+            "learn_recurrent": True,
             "reset_mechanism": "zero",
         }
 
-        self.lif1 = snn.Leaky(**lif_params)
-        self.lif2 = snn.Leaky(**lif_params)
-        self.lif3 = snn.Leaky(**lif_params)
+        self.lif1 = snn.RSynaptic(linear_features=hidden_size, **rsyn_params)
+        self.lif2 = snn.RSynaptic(linear_features=hidden_size, **rsyn_params)
+        self.lif3 = snn.RSynaptic(linear_features=hidden_size, **rsyn_params)
 
-        # LIF neuron for output (no reset - accumulates for smooth output)
-        self.lif_out = snn.Leaky(
+        # RSynaptic neuron for output (no reset - accumulates for smooth output)
+        self.lif_out = snn.RSynaptic(
+            alpha=alpha,
             beta=tau,
             spike_grad=spike_grad,
             threshold=threshold,
+            all_to_all=True,
+            linear_features=output_size,
+            learn_alpha=False,
             learn_beta=False,
             learn_threshold=False,
+            learn_recurrent=True,
             reset_mechanism="none",
         )
 
         # Dropout for regularization
         self.dropout = nn.Dropout(dropout_p)
 
-        # Membrane potentials (initialized in reset())
-        self.mem1 = None
-        self.mem2 = None
-        self.mem3 = None
-        self.mem_out = None
+        # Neuron states (initialized in reset())
+        self.state1 = None
+        self.state2 = None
+        self.state3 = None
+        self.state_out = None
 
     def reset(self):
-        """Reset membrane potentials to initial state."""
-        self.mem1 = self.lif1.init_leaky()
-        self.mem2 = self.lif2.init_leaky()
-        self.mem3 = self.lif3.init_leaky()
-        self.mem_out = self.lif_out.init_leaky()
+        """Reset neuron states (spk, syn, mem) to initial state."""
+        self.state1 = self.lif1.init_rsynaptic()
+        self.state2 = self.lif2.init_rsynaptic()
+        self.state3 = self.lif3.init_rsynaptic()
+        self.state_out = self.lif_out.init_rsynaptic()
 
     def forward(self, x: torch.Tensor, return_spikes: bool = False):
         """
@@ -116,11 +134,11 @@ class SNN3(nn.Module):
         """
         window = x.shape[2]
 
-        # Initialize membrane potentials
-        mem1 = self.lif1.init_leaky()
-        mem2 = self.lif2.init_leaky()
-        mem3 = self.lif3.init_leaky()
-        mem_out = self.lif_out.init_leaky()
+        # Initialize neuron states (spk, syn, mem) for each layer
+        spk1, syn1, mem1 = self.lif1.init_rsynaptic()
+        spk2, syn2, mem2 = self.lif2.init_rsynaptic()
+        spk3, syn3, mem3 = self.lif3.init_rsynaptic()
+        spk_out, syn_out, mem_out = self.lif_out.init_rsynaptic()
 
         mem_rec = []
         spike_activity = x.mean().cpu().detach().numpy()
@@ -129,22 +147,22 @@ class SNN3(nn.Module):
         for step in range(window):
             # Layer 1
             cur1 = self.dropout(self.fc1(x[:, :, step]))
-            spk1, mem1 = self.lif1(cur1, mem1)
+            spk1, syn1, mem1 = self.lif1(cur1, spk1, syn1, mem1)
             spike_activity1 = spk1.mean().cpu().detach().numpy()
 
             # Layer 2
             cur2 = self.dropout(self.fc2(spk1))
-            spk2, mem2 = self.lif2(cur2, mem2)
+            spk2, syn2, mem2 = self.lif2(cur2, spk2, syn2, mem2)
             spike_activity2 = spk2.mean().cpu().detach().numpy()
 
             # Layer 3
             cur3 = self.dropout(self.fc3(spk2))
-            spk3, mem3 = self.lif3(cur3, mem3)
+            spk3, syn3, mem3 = self.lif3(cur3, spk3, syn3, mem3)
             spike_activity3 = spk3.mean().cpu().detach().numpy()
 
             # Output layer (no dropout)
             cur_out = self.fc_out(spk3)
-            _, mem_out = self.lif_out(cur_out, mem_out)
+            spk_out, syn_out, mem_out = self.lif_out(cur_out, spk_out, syn_out, mem_out)
 
             mem_rec.append(mem_out)
 
@@ -168,10 +186,10 @@ class SNN3(nn.Module):
         """
         window = x.shape[2]
 
-        mem1 = self.lif1.init_leaky()
-        mem2 = self.lif2.init_leaky()
-        mem3 = self.lif3.init_leaky()
-        mem_out = self.lif_out.init_leaky()
+        spk1, syn1, mem1 = self.lif1.init_rsynaptic()
+        spk2, syn2, mem2 = self.lif2.init_rsynaptic()
+        spk3, syn3, mem3 = self.lif3.init_rsynaptic()
+        spk_out, syn_out, mem_out = self.lif_out.init_rsynaptic()
 
         mem_rec = []
         all_spk1, all_spk2, all_spk3 = [], [], []
@@ -183,25 +201,25 @@ class SNN3(nn.Module):
 
             # Layer 1
             cur1 = self.fc1(inp)
-            spk1, mem1 = self.lif1(cur1, mem1)
+            spk1, syn1, mem1 = self.lif1(cur1, spk1, syn1, mem1)
             all_spk1.append(spk1.clone())
             all_inp_fc2.append(spk1.clone())
 
             # Layer 2
             cur2 = self.fc2(spk1)
-            spk2, mem2 = self.lif2(cur2, mem2)
+            spk2, syn2, mem2 = self.lif2(cur2, spk2, syn2, mem2)
             all_spk2.append(spk2.clone())
             all_inp_fc3.append(spk2.clone())
 
             # Layer 3
             cur3 = self.fc3(spk2)
-            spk3, mem3 = self.lif3(cur3, mem3)
+            spk3, syn3, mem3 = self.lif3(cur3, spk3, syn3, mem3)
             all_spk3.append(spk3.clone())
             all_inp_fc_out.append(spk3.clone())
 
             # Output
             cur_out = self.fc_out(spk3)
-            _, mem_out = self.lif_out(cur_out, mem_out)
+            spk_out, syn_out, mem_out = self.lif_out(cur_out, spk_out, syn_out, mem_out)
             mem_rec.append(mem_out)
 
         return {

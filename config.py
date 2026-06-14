@@ -30,8 +30,9 @@ class SNNConfig:
     hidden_size: int = 50       # neurons per hidden layer
     output_size: int = 2        # x, y velocity
 
-    # LIF neuron parameters
-    tau: float = 0.96           # membrane decay factor (beta)
+    # RSynaptic neuron parameters
+    tau: float = 0.96           # membrane potential decay factor (beta)
+    alpha: float = 0.9          # synaptic current decay factor (alpha)
     threshold: float = 1.0      # spike threshold voltage
 
     # Temporal parameters
@@ -68,6 +69,7 @@ class SNNConfig:
             "hidden_size": self.hidden_size,
             "output_size": self.output_size,
             "tau": self.tau,
+            "alpha": self.alpha,
             "threshold": self.threshold,
             "window": self.window,
             "warmup_steps": self.warmup_steps,
