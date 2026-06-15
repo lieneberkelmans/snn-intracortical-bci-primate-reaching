@@ -36,11 +36,12 @@ def run_inference_with_captures(
     """
     model.reset()
 
-    # RSynaptic state triples (spk, syn, mem) threaded across timesteps
+    # RSynaptic state triples (spk, syn, mem) for hidden layers; single
+    # membrane state for the Leaky output layer
     spk1, syn1, mem1 = model.state1
     spk2, syn2, mem2 = model.state2
     spk3, syn3, mem3 = model.state3
-    spk_out, syn_out, mem_out = model.state_out
+    mem_out = model.state_out
 
     predictions = []
     all_spk1, all_spk2, all_spk3 = [], [], []
@@ -52,25 +53,25 @@ def run_inference_with_captures(
         # Layer 1
         all_inp_fc1.append(x.clone())
         cur1 = model.fc1(x)
-        spk1, syn1, mem1 = model.lif1(cur1, spk1, syn1, mem1)
+        spk1, syn1, mem1 = model.rsyn1(cur1, spk1, syn1, mem1)
         all_spk1.append(spk1.clone())
 
         # Layer 2
         all_inp_fc2.append(spk1.clone())
         cur2 = model.fc2(spk1)
-        spk2, syn2, mem2 = model.lif2(cur2, spk2, syn2, mem2)
+        spk2, syn2, mem2 = model.rsyn2(cur2, spk2, syn2, mem2)
         all_spk2.append(spk2.clone())
 
         # Layer 3
         all_inp_fc3.append(spk2.clone())
         cur3 = model.fc3(spk2)
-        spk3, syn3, mem3 = model.lif3(cur3, spk3, syn3, mem3)
+        spk3, syn3, mem3 = model.rsyn3(cur3, spk3, syn3, mem3)
         all_spk3.append(spk3.clone())
 
-        # Output
+        # Output (plain Leaky LIF)
         all_inp_fc_out.append(spk3.clone())
         cur_out = model.fc_out(spk3)
-        spk_out, syn_out, mem_out = model.lif_out(cur_out, spk_out, syn_out, mem_out)
+        _, mem_out = model.lif_out(cur_out, mem_out)
         predictions.append(mem_out.clone())
 
     return {

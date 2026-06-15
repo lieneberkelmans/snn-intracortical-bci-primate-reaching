@@ -24,6 +24,7 @@ class SNNConfig:
     weight_decay: float = 0.01
     dropout: float = 0.2
     patience: int = 20
+    spike_l1: float = 0.0       # L1 penalty weight on spike counts (0 = disabled)
 
     # SNN architecture
     input_size: int = 96        # 96 for indy files, 192 for loco files
@@ -65,6 +66,7 @@ class SNNConfig:
             "weight_decay": self.weight_decay,
             "dropout": self.dropout,
             "patience": self.patience,
+            "spike_l1": self.spike_l1,
             "input_size": self.input_size,
             "hidden_size": self.hidden_size,
             "output_size": self.output_size,

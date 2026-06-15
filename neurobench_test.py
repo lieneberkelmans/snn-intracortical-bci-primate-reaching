@@ -47,11 +47,15 @@ class SNN3NeuroBenchWrapper(nn.Module):
         self.state_out = None
 
     def reset(self):
-        """Reset neuron states (spk, syn, mem) to initial state."""
-        self.state1 = self.snn3.lif1.init_rsynaptic()
-        self.state2 = self.snn3.lif2.init_rsynaptic()
-        self.state3 = self.snn3.lif3.init_rsynaptic()
-        self.state_out = self.snn3.lif_out.init_rsynaptic()
+        """Reset neuron states to initial state.
+
+        Hidden layers (RSynaptic) use a (spk, syn, mem) triple; the output
+        layer (Leaky) uses a single membrane state.
+        """
+        self.state1 = self.snn3.rsyn1.init_rsynaptic()
+        self.state2 = self.snn3.rsyn2.init_rsynaptic()
+        self.state3 = self.snn3.rsyn3.init_rsynaptic()
+        self.state_out = self.snn3.lif_out.init_leaky()
 
     def single_forward(self, x):
         """Process single timestep.
@@ -67,28 +71,28 @@ class SNN3NeuroBenchWrapper(nn.Module):
         spk1, syn1, mem1 = self.state1
         spk2, syn2, mem2 = self.state2
         spk3, syn3, mem3 = self.state3
-        spk_out, syn_out, mem_out = self.state_out
+        mem_out = self.state_out
 
         # Layer 1
         cur1 = self.snn3.fc1(x)
-        spk1, syn1, mem1 = self.snn3.lif1(cur1, spk1, syn1, mem1)
+        spk1, syn1, mem1 = self.snn3.rsyn1(cur1, spk1, syn1, mem1)
 
         # Layer 2
         cur2 = self.snn3.fc2(spk1)
-        spk2, syn2, mem2 = self.snn3.lif2(cur2, spk2, syn2, mem2)
+        spk2, syn2, mem2 = self.snn3.rsyn2(cur2, spk2, syn2, mem2)
 
         # Layer 3
         cur3 = self.snn3.fc3(spk2)
-        spk3, syn3, mem3 = self.snn3.lif3(cur3, spk3, syn3, mem3)
+        spk3, syn3, mem3 = self.snn3.rsyn3(cur3, spk3, syn3, mem3)
 
-        # Output layer
+        # Output layer (plain Leaky LIF)
         cur_out = self.snn3.fc_out(spk3)
-        spk_out, syn_out, mem_out = self.snn3.lif_out(cur_out, spk_out, syn_out, mem_out)
+        _, mem_out = self.snn3.lif_out(cur_out, mem_out)
 
         self.state1 = (spk1, syn1, mem1)
         self.state2 = (spk2, syn2, mem2)
         self.state3 = (spk3, syn3, mem3)
-        self.state_out = (spk_out, syn_out, mem_out)
+        self.state_out = mem_out
 
         return mem_out.clone()  # (2,)
 

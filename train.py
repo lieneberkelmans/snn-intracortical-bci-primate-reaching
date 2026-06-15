@@ -42,9 +42,13 @@ def train_one_epoch(
     optimizer: torch.optim.Optimizer,
     window: int,
     device: torch.device,
+    spike_l1: float = 0.0,
 ) -> float:
     """
     Train for one epoch.
+
+    Args:
+        spike_l1: L1 penalty weight on spike counts (0 = disabled)
 
     Returns:
         Average loss over all batches
@@ -57,11 +61,18 @@ def train_one_epoch(
         x = x.to(device)
         y = y.to(device)
 
-        # Forward pass
-        predictions = model(x)
+        # Forward pass (optionally capturing a differentiable spike rate)
+        if spike_l1 > 0:
+            predictions, spike_rate = model(x, return_spike_count=True)
+        else:
+            predictions = model(x)
 
         # Compute loss
         loss = temporal_weighted_mse(predictions, y, window, device)
+
+        # Add L1 spike-count penalty to encourage sparse firing (fewer ACs)
+        if spike_l1 > 0:
+            loss = loss + spike_l1 * spike_rate
 
         # Backward pass
         optimizer.zero_grad()
@@ -277,7 +288,7 @@ def train(
     print("=" * 80)
 
     for epoch in range(config.epochs):
-        train_loss = train_one_epoch(model, train_loader, optimizer, config.window, device)
+        train_loss = train_one_epoch(model, train_loader, optimizer, config.window, device, config.spike_l1)
         val_loss = validate(model, val_loader, device)
         test_metrics = benchmark_model(model, test_loader, device)
 
