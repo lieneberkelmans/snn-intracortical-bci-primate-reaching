@@ -85,7 +85,7 @@ class SNN3(nn.Module):
             beta=tau,
             spike_grad=spike_grad,
             threshold=threshold,
-            learn_beta=False,
+            learn_beta=True,        # CHANGE: learnable membrane decay on the readout
             learn_threshold=False,
             reset_mechanism="none",
         )
