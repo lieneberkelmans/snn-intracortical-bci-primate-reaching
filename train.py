@@ -42,7 +42,7 @@ def train_one_epoch(
     optimizer: torch.optim.Optimizer,
     window: int,
     device: torch.device,
-    spike_l1: float = 0.0,
+    spike_l1: float = 0.01,
 ) -> float:
     """
     Train for one epoch.

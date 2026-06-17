@@ -30,8 +30,8 @@ from model import SNN3
 class SNN3NeuroBenchWrapper(nn.Module):
     """Wrapper to make SNN3 compatible with NeuroBench streaming format.
 
-    Processes one timestep at a time, maintaining membrane state between
-    timesteps (exactly like SNN2 does in the tutorial).
+    Processes one timestep at a time, maintaining RSynaptic state
+    (spike, synaptic current, membrane potential) between timesteps.
 
     Input: (len_series, 1, features) - entire test set as one batch
     Output: (len_series, 2) - velocity predictions
@@ -40,22 +40,24 @@ class SNN3NeuroBenchWrapper(nn.Module):
     def __init__(self, snn3_model):
         super().__init__()
         self.snn3 = snn3_model
-        # RSynaptic states (spk, syn, mem) maintained between timesteps
-        self.state1 = None
-        self.state2 = None
-        self.state3 = None
-        self.state_out = None
+        # RSynaptic states maintained between timesteps
+        self.spk1 = None
+        self.syn1 = None
+        self.mem1 = None
+        self.spk2 = None
+        self.syn2 = None
+        self.mem2 = None
+        self.spk3 = None
+        self.syn3 = None
+        self.mem3 = None
+        self.mem_out = None
 
     def reset(self):
-        """Reset neuron states to initial state.
-
-        Hidden layers (RSynaptic) use a (spk, syn, mem) triple; the output
-        layer (Leaky) uses a single membrane state.
-        """
-        self.state1 = self.snn3.rsyn1.init_rsynaptic()
-        self.state2 = self.snn3.rsyn2.init_rsynaptic()
-        self.state3 = self.snn3.rsyn3.init_rsynaptic()
-        self.state_out = self.snn3.lif_out.init_leaky()
+        """Reset RSynaptic and output states to initial values."""
+        self.spk1, self.syn1, self.mem1 = self.snn3.rsyn1.init_rsynaptic()
+        self.spk2, self.syn2, self.mem2 = self.snn3.rsyn2.init_rsynaptic()
+        self.spk3, self.syn3, self.mem3 = self.snn3.rsyn3.init_rsynaptic()
+        self.mem_out = self.snn3.lif_out.init_leaky()
 
     def single_forward(self, x):
         """Process single timestep.
@@ -68,33 +70,23 @@ class SNN3NeuroBenchWrapper(nn.Module):
         """
         x = x.squeeze()  # (features,)
 
-        spk1, syn1, mem1 = self.state1
-        spk2, syn2, mem2 = self.state2
-        spk3, syn3, mem3 = self.state3
-        mem_out = self.state_out
-
         # Layer 1
         cur1 = self.snn3.fc1(x)
-        spk1, syn1, mem1 = self.snn3.rsyn1(cur1, spk1, syn1, mem1)
+        self.spk1, self.syn1, self.mem1 = self.snn3.rsyn1(cur1, self.spk1, self.syn1, self.mem1)
 
         # Layer 2
-        cur2 = self.snn3.fc2(spk1)
-        spk2, syn2, mem2 = self.snn3.rsyn2(cur2, spk2, syn2, mem2)
+        cur2 = self.snn3.fc2(self.spk1)
+        self.spk2, self.syn2, self.mem2 = self.snn3.rsyn2(cur2, self.spk2, self.syn2, self.mem2)
 
         # Layer 3
-        cur3 = self.snn3.fc3(spk2)
-        spk3, syn3, mem3 = self.snn3.rsyn3(cur3, spk3, syn3, mem3)
+        cur3 = self.snn3.fc3(self.spk2)
+        self.spk3, self.syn3, self.mem3 = self.snn3.rsyn3(cur3, self.spk3, self.syn3, self.mem3)
 
-        # Output layer (plain Leaky LIF)
-        cur_out = self.snn3.fc_out(spk3)
-        _, mem_out = self.snn3.lif_out(cur_out, mem_out)
+        # Output layer
+        cur_out = self.snn3.fc_out(self.spk3)
+        _, self.mem_out = self.snn3.lif_out(cur_out, self.mem_out)
 
-        self.state1 = (spk1, syn1, mem1)
-        self.state2 = (spk2, syn2, mem2)
-        self.state3 = (spk3, syn3, mem3)
-        self.state_out = mem_out
-
-        return mem_out.clone()  # (2,)
+        return self.mem_out.clone()  # (2,)
 
     def forward(self, x):
         """Forward pass over entire time series.
@@ -160,7 +152,6 @@ def run_neurobench_benchmark(
         hidden_size=50,
         output_size=2,
         tau=0.96,
-        alpha=0.9,
         threshold=1.0,
         dropout_p=0.2,
         device=str(device),

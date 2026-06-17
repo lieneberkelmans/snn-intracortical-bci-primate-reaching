@@ -52,7 +52,7 @@ def main():
     parser.add_argument("--lr", type=float, default=0.001, help="Learning rate")
     parser.add_argument("--weight-decay", type=float, default=0.01, help="Weight decay")
     parser.add_argument("--patience", type=int, default=20, help="Early stopping patience")
-    parser.add_argument("--spike-l1", type=float, default=0.0, help="L1 penalty weight on spike counts (0 = disabled)")
+    parser.add_argument("--spike-l1", type=float, default=0.01, help="L1 penalty weight on spike counts (0 = disabled)")
 
     # Model options
     parser.add_argument("--hidden-size", type=int, default=50, help="Hidden layer size")
