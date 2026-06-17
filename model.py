@@ -70,8 +70,8 @@ class SNN3(nn.Module):
             "beta": tau,
             "threshold": threshold,
             "spike_grad": spike_grad,
-            "learn_alpha": False,
-            "learn_beta": False,
+            "learn_alpha": True,       # CHANGE: learnable synaptic decay (alpha)
+            "learn_beta": True,        # CHANGE: learnable membrane decay (beta)
             "learn_threshold": True,   # CHANGE: learnable thresholds enabled
             "reset_mechanism": "zero",
             "linear_features": hidden_size,

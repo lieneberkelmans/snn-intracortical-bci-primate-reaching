@@ -2,12 +2,14 @@
 Training Loop for SNN
 
 Training with AdamW optimizer and early stopping.
+Includes L1 spike-count penalty and iterative magnitude pruning of fc1.
 """
 
 import os
 import numpy as np
 import torch
 import torch.nn as nn
+import torch.nn.utils.prune as prune
 from torch.utils.data import DataLoader
 
 from config import SNNConfig
@@ -74,7 +76,6 @@ def train_one_epoch(
         if spike_l1 > 0:
             loss = loss + spike_l1 * spike_rate
 
-        # Backward pass
         optimizer.zero_grad()
         loss.backward()
         optimizer.step()
@@ -108,7 +109,6 @@ def validate(
 
             predictions = model(x)
 
-            # Evaluate on last timestep only
             pred_last = predictions[:, :, -1]
             y_last = y[:, :, -1]
 
@@ -120,6 +120,59 @@ def validate(
     return total_loss / total_samples
 
 
+def prune_fc1_iterative(
+    model: nn.Module,
+    optimizer: torch.optim.Optimizer,
+    train_loader: DataLoader,
+    val_loader: DataLoader,
+    window: int,
+    device: torch.device,
+    target_sparsity: float = 0.6,
+    n_rounds: int = 5,
+    finetune_epochs: int = 5,
+    spike_l1: float = 0.01,
+) -> nn.Module:
+    """
+    Iterative magnitude pruning on fc1.
+
+    Prunes in n_rounds steps toward target_sparsity, fine-tuning between
+    each step so the network adapts around removed connections. Fine-tuning
+    uses the same L1 spike-count penalty as the main training.
+
+    Per-round pruning amount is calculated so that compounding over n_rounds
+    reaches exactly target_sparsity:
+        per_round = 1 - (1 - target_sparsity)^(1/n_rounds)
+
+    Calls prune.remove() at the end to bake the mask permanently into
+    fc1.weight, so save_checkpoint produces a clean state_dict that
+    load_state_dict() in test.py and neurobench_test.py can consume directly.
+    """
+    per_round_amount = 1 - (1 - target_sparsity) ** (1 / n_rounds)
+
+    print("\n" + "=" * 80)
+    print(f"Iterative pruning: target={target_sparsity:.0%}, "
+          f"rounds={n_rounds}, finetune_epochs={finetune_epochs}, "
+          f"per-round amount={per_round_amount:.2%}")
+    print("=" * 80)
+
+    for r in range(n_rounds):
+        prune.l1_unstructured(model.fc1, name="weight", amount=per_round_amount)
+
+        current_sparsity = (model.fc1.weight == 0).float().mean().item()
+        print(f"\nRound {r + 1}/{n_rounds}: fc1 sparsity = {current_sparsity:.2%}")
+
+        for epoch in range(finetune_epochs):
+            train_loss = train_one_epoch(model, train_loader, optimizer, window, device, spike_l1)
+            val_loss = validate(model, val_loader, device)
+            print(f"  Finetune {epoch + 1}/{finetune_epochs}: "
+                  f"train={train_loss:.6f}  val={val_loss:.6f}")
+
+    # Bake mask into fc1.weight permanently before saving
+    prune.remove(model.fc1, "weight")
+    final_sparsity = (model.fc1.weight == 0).float().mean().item()
+    print(f"\nPruning complete. Final fc1 sparsity: {final_sparsity:.2%}")
+
+    return model
 
 
 def save_checkpoint(
@@ -210,7 +263,6 @@ def train(
     set_seed(config.seed)
     train_loader = DataLoader(train_dataset, batch_size=config.batch_size, shuffle=True)
     val_loader = DataLoader(val_dataset, batch_size=config.batch_size, shuffle=False)
-    # Test loader uses batch_size=1 for step-by-step evaluation (same as test.py)
     test_loader = DataLoader(test_dataset, batch_size=len(data["ind_test"]), shuffle=False)
 
     # Create model (reset seed for same initialization)
@@ -276,7 +328,6 @@ def train(
     # Training loop
     best_val_loss = initial_val_loss
     best_epoch = -1  # -1 indicates initial state (before training)
-    # Include data session in model filename (e.g., "best_model_indy_20160622_01.pt")
     session_name = config.filename.replace(".mat", "")
     save_path = os.path.join(save_dir or ".", f"best_model_{session_name}_{config.seed}.pt")
 
@@ -319,18 +370,37 @@ def train(
     else:
         print(f"Loaded best model from epoch {checkpoint['epoch']}")
 
-    # Final test
-    final_metrics = benchmark_model(model, test_loader, device)
+    # -------------------------------------------------------------------------
+    # Iterative pruning: prune fc1 in steps, fine-tune between rounds
+    # Adjust target_sparsity (0.5-0.7) and finetune_epochs to trade R² vs ACs
+    # -------------------------------------------------------------------------
+    model = prune_fc1_iterative(
+        model=model,
+        optimizer=optimizer,
+        train_loader=train_loader,
+        val_loader=val_loader,
+        window=config.window,
+        device=device,
+        target_sparsity=0.6,
+        n_rounds=5,
+        finetune_epochs=5,
+        spike_l1=config.spike_l1,
+    )
+
+    # Save pruned model — prune.remove() was called inside prune_fc1_iterative,
+    # so state_dict has clean fc1.weight with zeros baked in
+    pruned_metrics = benchmark_model(model, test_loader, device)
+    save_checkpoint(model, best_epoch, pruned_metrics, save_path)
 
     print("\n" + "=" * 80)
-    print("FINAL TEST RESULTS")
+    print("FINAL TEST RESULTS (after pruning)")
     print("=" * 80)
-    print(f"  MSE:                  {final_metrics['mse']:.6f}")
-    print(f"  R² Score:             {final_metrics['r2']:.4f}")
-    print(f"  Activation Sparsity:  {final_metrics['activation_sparsity']:.2%}")
-    print(f"  Connection Sparsity:  {final_metrics['connection_sparsity']:.4f}")
-    print(f"  Model Footprint:      {final_metrics['footprint']:,} bytes")
-    print(f"  Effective ACs:        {final_metrics['synaptic_operations']['Effective_ACs']:.2f}")
+    print(f"  MSE:                  {pruned_metrics['mse']:.6f}")
+    print(f"  R² Score:             {pruned_metrics['r2']:.4f}")
+    print(f"  Activation Sparsity:  {pruned_metrics['activation_sparsity']:.2%}")
+    print(f"  Connection Sparsity:  {pruned_metrics['connection_sparsity']:.4f}")
+    print(f"  Model Footprint:      {pruned_metrics['footprint']:,} bytes")
+    print(f"  Effective ACs:        {pruned_metrics['synaptic_operations']['Effective_ACs']:.2f}")
     print("=" * 80)
 
     return model
